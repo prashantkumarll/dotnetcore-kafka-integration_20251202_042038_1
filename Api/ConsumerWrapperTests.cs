@@ -1,5 +1,5 @@
 using Api;
-using Confluent.Kafka;
+using Azure.Messaging.ServiceBus;
 using FluentAssertions;
 using Moq;
 using System;
@@ -9,18 +9,14 @@ namespace Test
 {
     public class ConsumerWrapperTests : IDisposable
     {
-        private readonly Mock<IConsumer<string, string>> _mockConsumer;
-        private readonly ConsumerConfig _validConfig;
+        private readonly ServiceBusProcessorOptions _validOptions;
         private readonly string _validTopicName;
 
         public ConsumerWrapperTests()
         {
-            _mockConsumer = new Mock<IConsumer<string, string>>();
-            _validConfig = new ConsumerConfig
+            _validOptions = new ServiceBusProcessorOptions
             {
-                BootstrapServers = "localhost:9092",
-                GroupId = "test-group",
-                AutoOffsetReset = AutoOffsetReset.Earliest
+                MaxConcurrentCalls = 1
             };
             _validTopicName = "test-topic";
         }
@@ -28,8 +24,12 @@ namespace Test
         [Fact]
         public void Constructor_WithValidParameters_ShouldCreateInstance()
         {
-            // Arrange & Act
-            var wrapper = new ConsumerWrapper(_validConfig, _validTopicName);
+            // Arrange
+            var mockClient = new Mock<ServiceBusClient>();
+            var options = _validOptions;
+
+            // Act
+            var wrapper = new ConsumerWrapper(mockClient.Object, _validTopicName, options);
 
             // Assert
             wrapper.Should().NotBeNull();
@@ -39,22 +39,25 @@ namespace Test
         public void Constructor_WithNullConfig_ShouldThrowArgumentNullException()
         {
             // Arrange
-            ConsumerConfig nullConfig = default!;
+            ServiceBusClient nullClient = default!;
+            var options = _validOptions;
 
             // Act & Assert
-            var action = () => new ConsumerWrapper(nullConfig, _validTopicName);
+            var action = () => new ConsumerWrapper(nullClient, _validTopicName, options);
             action.Should().Throw<ArgumentNullException>()
-                .And.ParamName.Should().Be("config");
+                .And.ParamName.Should().Be("client");
         }
 
         [Fact]
         public void Constructor_WithNullTopicName_ShouldThrowArgumentNullException()
         {
             // Arrange
+            var mockClient = new Mock<ServiceBusClient>();
             string nullTopicName = default!;
+            var options = _validOptions;
 
             // Act & Assert
-            var action = () => new ConsumerWrapper(_validConfig, nullTopicName);
+            var action = () => new ConsumerWrapper(mockClient.Object, nullTopicName, options);
             action.Should().Throw<ArgumentNullException>()
                 .And.ParamName.Should().Be("topicName");
         }
@@ -63,10 +66,12 @@ namespace Test
         public void Constructor_WithEmptyTopicName_ShouldThrowArgumentNullException()
         {
             // Arrange
+            var mockClient = new Mock<ServiceBusClient>();
             string emptyTopicName = string.Empty;
+            var options = _validOptions;
 
             // Act & Assert
-            var action = () => new ConsumerWrapper(_validConfig, emptyTopicName);
+            var action = () => new ConsumerWrapper(mockClient.Object, emptyTopicName, options);
             action.Should().NotThrow();
         }
 
@@ -74,15 +79,17 @@ namespace Test
         public void ReadMessage_WhenMessageAvailable_ShouldReturnMessageValue()
         {
             // Arrange
-            var wrapper = new ConsumerWrapper(_validConfig, _validTopicName);
+            var mockClient = new Mock<ServiceBusClient>();
+            var options = _validOptions;
+            var wrapper = new ConsumerWrapper(mockClient.Object, _validTopicName, options);
             var expectedMessage = "test-message";
 
             // Act
-            var result = wrapper.readMessage();
+            var result = await wrapper.readMessage();
 
             // Assert
-            // Note: This test will return null in real scenario due to no actual Kafka broker
-            // In a real test environment, you would mock the consumer
+            // Note: This test will return null in real scenario due to no actual Service Bus endpoint
+            // In a real test environment, you would mock the ServiceBusClient behaviors
             result.Should().BeNull();
         }
 
@@ -90,10 +97,12 @@ namespace Test
         public void ReadMessage_WhenNoMessageAvailable_ShouldReturnNull()
         {
             // Arrange
-            var wrapper = new ConsumerWrapper(_validConfig, _validTopicName);
+            var mockClient = new Mock<ServiceBusClient>();
+            var options = _validOptions;
+            var wrapper = new ConsumerWrapper(mockClient.Object, _validTopicName, options);
 
             // Act
-            var result = wrapper.readMessage();
+            var result = await wrapper.readMessage();
 
             // Assert
             result.Should().BeNull();
@@ -103,10 +112,12 @@ namespace Test
         public void ReadMessage_WhenOperationCanceled_ShouldReturnNull()
         {
             // Arrange
-            var wrapper = new ConsumerWrapper(_validConfig, _validTopicName);
+            var mockClient = new Mock<ServiceBusClient>();
+            var options = _validOptions;
+            var wrapper = new ConsumerWrapper(mockClient.Object, _validTopicName, options);
 
             // Act
-            var result = wrapper.readMessage();
+            var result = await wrapper.readMessage();
 
             // Assert
             result.Should().BeNull();
@@ -116,10 +127,12 @@ namespace Test
         public void ReadMessage_WhenConsumeExceptionOccurs_ShouldReturnNull()
         {
             // Arrange
-            var wrapper = new ConsumerWrapper(_validConfig, _validTopicName);
+            var mockClient = new Mock<ServiceBusClient>();
+            var options = _validOptions;
+            var wrapper = new ConsumerWrapper(mockClient.Object, _validTopicName, options);
 
             // Act
-            var result = wrapper.readMessage();
+            var result = await wrapper.readMessage();
 
             // Assert
             result.Should().BeNull();
@@ -129,7 +142,9 @@ namespace Test
         public void Dispose_WhenCalledOnce_ShouldDisposeConsumer()
         {
             // Arrange
-            var wrapper = new ConsumerWrapper(_validConfig, _validTopicName);
+            var mockClient = new Mock<ServiceBusClient>();
+            var options = _validOptions;
+            var wrapper = new ConsumerWrapper(mockClient.Object, _validTopicName, options);
 
             // Act
             var action = () => wrapper.Dispose();
@@ -142,7 +157,9 @@ namespace Test
         public void Dispose_WhenCalledMultipleTimes_ShouldNotThrow()
         {
             // Arrange
-            var wrapper = new ConsumerWrapper(_validConfig, _validTopicName);
+            var mockClient = new Mock<ServiceBusClient>();
+            var options = _validOptions;
+            var wrapper = new ConsumerWrapper(mockClient.Object, _validTopicName, options);
 
             // Act
             wrapper.Dispose();
@@ -156,7 +173,9 @@ namespace Test
         public void ReadMessage_AfterDispose_ShouldHandleGracefully()
         {
             // Arrange
-            var wrapper = new ConsumerWrapper(_validConfig, _validTopicName);
+            var mockClient = new Mock<ServiceBusClient>();
+            var options = _validOptions;
+            var wrapper = new ConsumerWrapper(mockClient.Object, _validTopicName, options);
             wrapper.Dispose();
 
             // Act
@@ -175,8 +194,12 @@ namespace Test
         [InlineData("topic_with_underscores")]
         public void Constructor_WithVariousTopicNames_ShouldCreateInstance(string topicName)
         {
-            // Arrange & Act
-            var wrapper = new ConsumerWrapper(_validConfig, topicName);
+            // Arrange
+            var mockClient = new Mock<ServiceBusClient>();
+            var options = _validOptions;
+
+            // Act
+            var wrapper = new ConsumerWrapper(mockClient.Object, topicName, options);
 
             // Assert
             wrapper.Should().NotBeNull();
@@ -187,4 +210,5 @@ namespace Test
             // Cleanup any test resources if needed
         }
     }
+}
 }
