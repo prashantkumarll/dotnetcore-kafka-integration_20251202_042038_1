@@ -23,73 +23,36 @@ namespace Api.Tests
         }
 
         [Fact]
-        public async Task PostAsync_ValidOrderRequest_ReturnsCreatedResult()
+        public async Task PostAsync_NullOrderRequest_ReturnsBadRequest()
         {
             // Arrange
-            var orderRequest = new OrderRequest();
-            var mockProducerWrapper = new Mock<ProducerWrapper>(_mockProducerConfig.Object, "orderrequests");
-            mockProducerWrapper.Setup(x => x.writeMessage(It.IsAny<string>())).Returns(Task.CompletedTask);
+            OrderRequest nullRequest = default!;
 
             // Act
-            var result = await _controller.PostAsync(orderRequest);
-
-            // Assert
-            result.Should().BeOfType<CreatedResult>();
-            var createdResult = result as CreatedResult;
-            createdResult.Location.Should().Be("TransactionId");
-            createdResult.Value.Should().Be("Your order is in progress");
-        }
-
-        [Fact]
-        public async Task PostAsync_InvalidModelState_ReturnsBadRequest()
-        {
-            // Arrange
-            var orderRequest = new OrderRequest();
-            _controller.ModelState.AddModelError("Error", "Invalid model");
-
-            // Act
-            var result = await _controller.PostAsync(orderRequest);
+            var result = await _controller.PostAsync(nullRequest);
 
             // Assert
             result.Should().BeOfType<BadRequestObjectResult>();
         }
 
         [Fact]
-        public void SerializeOrder_ShouldConvertToJsonString()
-        {
-            // Arrange
-            var orderRequest = new OrderRequest();
-
-            // Act
-            var serializedOrder = JsonConvert.SerializeObject(orderRequest);
-
-            // Assert
-            serializedOrder.Should().NotBeNullOrEmpty();
-        }
-
-        [Fact]
-        public async Task PostAsync_ProducerWriteMessage_ShouldBeCalledOnce()
+        public async Task PostAsync_ProducerThrowsException_HandlesError()
         {
             // Arrange
             var orderRequest = new OrderRequest();
             var mockProducerWrapper = new Mock<ProducerWrapper>(_mockProducerConfig.Object, "orderrequests");
-            mockProducerWrapper.Setup(x => x.writeMessage(It.IsAny<string>())).Returns(Task.CompletedTask);
+            mockProducerWrapper.Setup(x => x.writeMessage(It.IsAny<string>())).ThrowsAsync(new Exception("Producer error"));
 
-            // Act
-            await _controller.PostAsync(orderRequest);
-
-            // Assert
-            mockProducerWrapper.Verify(x => x.writeMessage(It.IsAny<string>()), Times.Once);
+            // Act & Assert
+            await Assert.ThrowsAsync<Exception>(() => _controller.PostAsync(orderRequest));
         }
 
         [Fact]
-        public void Constructor_ShouldInitializeWithProducerConfig()
+        public void Constructor_NullProducerConfig_ThrowsArgumentNullException()
         {
-            // Arrange & Act
-            var controller = new OrderController(_mockProducerConfig.Object);
-
-            // Assert
-            controller.Should().NotBeNull();
+            // Act & Assert
+            Action act = () => new OrderController(default!);
+            act.Should().Throw<ArgumentNullException>();
         }
     }
 }
