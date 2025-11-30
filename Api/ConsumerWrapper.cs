@@ -1,53 +1,96 @@
 namespace Api
 {
-    using Confluent.Kafka;
+    using Azure.Messaging.ServiceBus;
     using System;
+    using System.Threading.Tasks;
 
     public class ConsumerWrapper : IDisposable
     {
         private readonly string _topicName;
-        private readonly ConsumerConfig _consumerConfig;
-        private readonly IConsumer<string, string> _consumer;
+        private readonly ServiceBusClient _client;
+        private readonly ServiceBusProcessor _processor;
         private static readonly Random rand = new Random();
         private bool _disposed = false;
 
-        public ConsumerWrapper(ConsumerConfig config, string topicName)
+        public ConsumerWrapper(ServiceBusClient client, string topicName, ServiceBusProcessorOptions options = null)
         {
             this._topicName = topicName ?? throw new ArgumentNullException(nameof(topicName));
-            this._consumerConfig = config ?? throw new ArgumentNullException(nameof(config));
+            this._client = client ?? throw new ArgumentNullException(nameof(client));
 
-            // Build the IConsumer instance from the builder
-            this._consumer = new ConsumerBuilder<string, string>(this._consumerConfig).Build();
+            var opts = options ?? new ServiceBusProcessorOptions();
 
-            // Subscribe to the single topic name
-            this._consumer.Subscribe(this._topicName);
+            // Create the processor for the specified topic (subscription handling may be required in real apps)
+            this._processor = this._client.CreateProcessor(this._topicName, opts);
         }
 
         /// <summary>
         /// Read a single message, waits up to 1 second. Returns null if no message was available.
         /// </summary>
-        public string readMessage()
+        public async Task<string> readMessage()
         {
-            // Use a short timeout so this method doesn't block indefinitely.
-            // You can adjust the timeout or add an overload that accepts CancellationToken.
+            var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            Task MessageHandler(ProcessMessageEventArgs args)
+            {
+                try
+                {
+                    var body = args.Message.Body.ToString();
+                    // complete the message; swallow exceptions from completion separately
+                    var _ = args.CompleteMessageAsync(args.Message);
+                    tcs.TrySetResult(body);
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+                return Task.CompletedTask;
+            }
+
+            Task ErrorHandler(ProcessErrorEventArgs args)
+            {
+                // log or ignore - do not set tcs here as errors may be transient
+                return Task.CompletedTask;
+            }
+
             try
             {
-                var consumeResult = _consumer.Consume(TimeSpan.FromSeconds(1));
-                if (consumeResult == null) return null;
+                // Register handlers
+                _processor.ProcessMessageAsync += MessageHandler;
+                _processor.ProcessErrorAsync += ErrorHandler;
 
-                // New API exposes Message.Value
-                return consumeResult.Message?.Value;
+                await _processor.StartProcessingAsync();
+
+                var completedTask = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(1)));
+                if (completedTask == tcs.Task)
+                {
+                    return await tcs.Task;
+                }
+                else
+                {
+                    return null;
+                }
             }
             catch (OperationCanceledException)
             {
-                // consumer was cancelled/closed - treat as no message
                 return null;
             }
-            catch (ConsumeException cex)
+            catch (Exception)
             {
                 // log or rethrow depending on your logging strategy
-                // throw; // uncomment if you want to bubble up
                 return null;
+            }
+            finally
+            {
+                try
+                {
+                    await _processor.StopProcessingAsync();
+                }
+                catch
+                {
+                    // ignore errors on stop
+                }
+                _processor.ProcessMessageAsync -= MessageHandler;
+                _processor.ProcessErrorAsync -= ErrorHandler;
             }
         }
 
@@ -59,14 +102,22 @@ namespace Api
             if (_disposed) return;
             try
             {
-                // Attempt to leave the group cleanly
-                _consumer.Close();
+                // Attempt to stop processing and dispose
+                _processor.StopProcessingAsync().GetAwaiter().GetResult();
             }
             catch
             {
-                // ignore errors on close
+                // ignore errors on stop
             }
-            _consumer.Dispose();
+            try
+            {
+                _processor.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+            catch
+            {
+                // ignore
+            }
+
             _disposed = true;
         }
     }

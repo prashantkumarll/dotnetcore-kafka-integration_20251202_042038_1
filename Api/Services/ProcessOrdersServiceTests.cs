@@ -6,37 +6,33 @@ using System.Threading;
 using System.Threading.Tasks;
 using Api.Services;
 using Api.Models;
-using Confluent.Kafka;
+using Azure.Messaging.ServiceBus;
 using Microsoft.Extensions.Hosting;
 
 namespace Test
 {
     public class ProcessOrdersServiceTests
     {
-        private readonly ConsumerConfig _consumerConfig;
-        private readonly ProducerConfig _producerConfig;
+        private readonly ServiceBusProcessorOptions _processorOptions;
+        private readonly Mock<ServiceBusClient> _mockServiceBusClient;
 
         public ProcessOrdersServiceTests()
         {
             // Arrange - Setup test configurations
-            _consumerConfig = new ConsumerConfig
+            _processorOptions = new ServiceBusProcessorOptions
             {
-                BootstrapServers = "localhost:9092",
-                GroupId = "test-group",
-                AutoOffsetReset = AutoOffsetReset.Earliest
+                MaxConcurrentCalls = 1,
+                AutoCompleteMessages = false
             };
 
-            _producerConfig = new ProducerConfig
-            {
-                BootstrapServers = "localhost:9092"
-            };
+            _mockServiceBusClient = new Mock<ServiceBusClient>();
         }
 
         [Fact]
         public void Constructor_WithValidConfigs_ShouldCreateInstance()
         {
             // Arrange & Act
-            var service = new ProcessOrdersService(_consumerConfig, _producerConfig);
+            var service = new ProcessOrdersService(_processorOptions, _mockServiceBusClient.Object);
 
             // Assert
             service.Should().NotBeNull();
@@ -44,18 +40,18 @@ namespace Test
         }
 
         [Fact]
-        public void Constructor_WithNullConsumerConfig_ShouldThrowArgumentNullException()
+        public void Constructor_WithNullProcessorOptions_ShouldThrowArgumentNullException()
         {
             // Arrange & Act & Assert
-            Action act = () => new ProcessOrdersService(null, _producerConfig);
+            Action act = () => new ProcessOrdersService(null, _mockServiceBusClient.Object);
             act.Should().Throw<ArgumentNullException>();
         }
 
         [Fact]
-        public void Constructor_WithNullProducerConfig_ShouldThrowArgumentNullException()
+        public void Constructor_WithNullServiceBusClient_ShouldThrowArgumentNullException()
         {
             // Arrange & Act & Assert
-            Action act = () => new ProcessOrdersService(_consumerConfig, null);
+            Action act = () => new ProcessOrdersService(_processorOptions, null);
             act.Should().Throw<ArgumentNullException>();
         }
 
@@ -71,7 +67,7 @@ namespace Test
         public async Task StartAsync_WithValidService_ShouldNotThrow()
         {
             // Arrange
-            var service = new ProcessOrdersService(_consumerConfig, _producerConfig);
+            var service = new ProcessOrdersService(_processorOptions, _mockServiceBusClient.Object);
             var cancellationToken = CancellationToken.None;
 
             // Act
@@ -85,7 +81,7 @@ namespace Test
         public async Task StopAsync_WithValidService_ShouldNotThrow()
         {
             // Arrange
-            var service = new ProcessOrdersService(_consumerConfig, _producerConfig);
+            var service = new ProcessOrdersService(_processorOptions, _mockServiceBusClient.Object);
             var cancellationToken = CancellationToken.None;
 
             // Act
@@ -99,7 +95,7 @@ namespace Test
         public async Task StartAsync_WithCancelledToken_ShouldHandleCancellation()
         {
             // Arrange
-            var service = new ProcessOrdersService(_consumerConfig, _producerConfig);
+            var service = new ProcessOrdersService(_processorOptions, _mockServiceBusClient.Object);
             var cancellationTokenSource = new CancellationTokenSource();
             cancellationTokenSource.Cancel();
 
@@ -114,7 +110,7 @@ namespace Test
         public async Task StopAsync_AfterStart_ShouldCompleteSuccessfully()
         {
             // Arrange
-            var service = new ProcessOrdersService(_consumerConfig, _producerConfig);
+            var service = new ProcessOrdersService(_processorOptions, _mockServiceBusClient.Object);
             var cancellationToken = CancellationToken.None;
 
             // Act
@@ -129,4 +125,5 @@ namespace Test
             await stopAct.Should().NotThrowAsync();
         }
     }
+}
 }
