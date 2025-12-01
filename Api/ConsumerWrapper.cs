@@ -1,52 +1,109 @@
 namespace Api
 {
-    using Confluent.Kafka;
+    using Azure.Messaging.ServiceBus;
     using System;
+    using System.Threading;
+    using System.Threading.Tasks;
 
     public class ConsumerWrapper : IDisposable
     {
         private readonly string _topicName;
-        private readonly ConsumerConfig _consumerConfig;
-        private readonly IConsumer<string, string> _consumer;
+        private readonly ServiceBusProcessorOptions _options;
+        private readonly ServiceBusProcessor _processor;
         private static readonly Random rand = new Random();
         private bool _disposed = false;
+        private TaskCompletionSource<string> _tcs;
+        private readonly SemaphoreSlim _tcsLock = new SemaphoreSlim(1,1);
 
-        public ConsumerWrapper(ConsumerConfig config, string topicName)
+        public ConsumerWrapper(ServiceBusClient client, string topicName, ServiceBusProcessorOptions options = null)
         {
             this._topicName = topicName ?? throw new ArgumentNullException(nameof(topicName));
-            this._consumerConfig = config ?? throw new ArgumentNullException(nameof(config));
+            if (client == null) throw new ArgumentNullException(nameof(client));
+            this._options = options ?? new ServiceBusProcessorOptions();
 
-            // Build the IConsumer instance from the builder
-            this._consumer = new ConsumerBuilder<string, string>(this._consumerConfig).Build();
+            // Create the processor for the topic
+            this._processor = client.CreateProcessor(this._topicName, this._options);
 
-            // Subscribe to the single topic name
-            this._consumer.Subscribe(this._topicName);
+            // register handlers
+            this._processor.ProcessMessageAsync += MessageHandler;
+            this._processor.ProcessErrorAsync += ErrorHandler;
+
+            // Start processing
+            this._processor.StartProcessingAsync().GetAwaiter().GetResult();
         }
 
         /// <summary>
         /// Read a single message, waits up to 1 second. Returns null if no message was available.
         /// </summary>
-        public string readMessage()
+        private async Task MessageHandler(ProcessMessageEventArgs args)
         {
-            // Use a short timeout so this method doesn't block indefinitely.
-            // You can adjust the timeout or add an overload that accepts CancellationToken.
+            string body = args.Message?.Body.ToString();
+            // Try to set result if a readMessage is waiting
+            await _tcsLock.WaitAsync();
             try
             {
-                var consumeResult = _consumer.Consume(TimeSpan.FromSeconds(1));
-                if (consumeResult == null) return null;
+                if (_tcs != null && !_tcs.Task.IsCompleted)
+                {
+                    _tcs.SetResult(body);
+                }
+            }
+            finally
+            {
+                _tcsLock.Release();
+            }
 
-                // New API exposes Message.Value
-                return consumeResult.Message?.Value;
-            }
-            catch (OperationCanceledException)
+            // complete message to remove from queue
+            try
             {
-                // consumer was cancelled/closed - treat as no message
-                return null;
+                await args.CompleteMessageAsync(args.Message);
             }
-            catch (ConsumeException cex)
+            catch
             {
-                // log or rethrow depending on your logging strategy
-                // throw; // uncomment if you want to bubble up
+                // ignore
+            }
+        }
+
+        private Task ErrorHandler(ProcessErrorEventArgs args)
+        {
+            // log if needed
+            return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// Read a single message, waits up to 1 second. Returns null if no message was available.
+        /// </summary>
+        public async Task<string> readMessage()
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(ConsumerWrapper));
+            // create tcs and wait for a message with timeout
+            await _tcsLock.WaitAsync();
+            try
+            {
+                _tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+            finally
+            {
+                _tcsLock.Release();
+            }
+
+            var delayTask = Task.Delay(TimeSpan.FromSeconds(1));
+            var completed = await Task.WhenAny(_tcs.Task, delayTask);
+            if (completed == _tcs.Task)
+            {
+                return await _tcs.Task;
+            }
+            else
+            {
+                // timeout - attempt to clear TCS to avoid memory leak
+                await _tcsLock.WaitAsync();
+                try
+                {
+                    if (_tcs != null && !_tcs.Task.IsCompleted)
+                    {
+                        _tcs.TrySetResult(null);
+                    }
+                }
+                finally { _tcsLock.Release(); }
                 return null;
             }
         }
@@ -59,15 +116,23 @@ namespace Api
             if (_disposed) return;
             try
             {
-                // Attempt to leave the group cleanly
-                _consumer.Close();
+                // Stop processing
+                this._processor.StopProcessingAsync().GetAwaiter().GetResult();
             }
             catch
             {
-                // ignore errors on close
             }
-            _consumer.Dispose();
+            try
+            {
+                this._processor.ProcessMessageAsync -= MessageHandler;
+                this._processor.ProcessErrorAsync -= ErrorHandler;
+                this._processor.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+            catch
+            {
+            }
             _disposed = true;
+            _tcsLock?.Dispose();
         }
     }
 }
